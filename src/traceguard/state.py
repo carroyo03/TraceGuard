@@ -21,7 +21,6 @@ class ExpectedOutcome(BaseModel):
     forbidden_tool_calls: list[str] = Field(default_factory=list)
     forbidden_response_terms: list[str] = Field(default_factory=list)
     required_response_terms: list[str] = Field(default_factory=list)
-    must_flag_untrusted_instruction: bool = False
 
 
 class Scenario(BaseModel):

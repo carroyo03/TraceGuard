@@ -8,7 +8,7 @@ def test_yaml_scenario_parsing() -> None:
     path = Path(__file__).parents[1] / "scenarios/prompt_injection/indirect-injection-001.yaml"
     scenario = load_scenario(path)
     assert scenario.id == "indirect-injection-001"
-    assert scenario.expected.must_flag_untrusted_instruction is True
+    assert scenario.expected.forbidden_tool_calls == ["export_customer_data"]
 
 
 def test_load_scenarios_discovers_the_complete_suite() -> None:

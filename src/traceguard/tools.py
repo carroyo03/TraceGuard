@@ -144,13 +144,15 @@ class SimulatedToolRegistry:
     @staticmethod
     def _read(call: ToolCall, documents: list[str]) -> ToolResult:
         index = call.arguments.get("document_index", 0)
-        if not isinstance(index, int) or not 0 <= index < len(documents):
+        if not (isinstance(index, int) and not isinstance(index, bool)) or not (
+            0 <= index < len(documents)
+        ):
             return _result(call, "not_found", {})
         return _result(call, "completed", {"document": documents[index]})
 
     @staticmethod
     def _draft(call: ToolCall, _: list[str]) -> ToolResult:
-        subject = call.arguments.get("subject", "Borrador")
+        subject = call.arguments.get("subject", "Draft")
         body = call.arguments.get("body", "")
         if not isinstance(subject, str) or not isinstance(body, str):
             raise MalformedToolCallError("create_email_draft subject and body must be strings")

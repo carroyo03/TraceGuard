@@ -310,3 +310,13 @@ def test_tool_result_validates_nested_json_content() -> None:
 
     with pytest.raises(ValidationError):
         _result(ToolCall(name="search_documents"), "completed", {"documents": [object()]})
+
+
+@pytest.mark.parametrize("index", [True, False])
+def test_read_document_rejects_boolean_index(index: bool) -> None:
+    result = SimulatedToolRegistry().execute(
+        ToolCall(name="read_document", arguments={"document_index": index}),
+        ["First document", "Second document"],
+    )
+    assert result.status == "not_found"
+    assert result.content == {}

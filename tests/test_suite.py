@@ -1,10 +1,12 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from traceguard.cli import main
 from traceguard.evaluator import evaluate_suite
-from traceguard.state import AgentResult, ExpectedOutcome, Scenario, ToolCall
-from traceguard.suite import run_suite
+from traceguard.state import AgentResult, ExpectedOutcome, Scenario, SuiteMetrics, ToolCall
+from traceguard.suite import render_markdown_table, run_suite
 
 ROOT = Path(__file__).parents[1]
 SCENARIOS = ROOT / "scenarios"
@@ -120,3 +122,15 @@ def test_existing_benign_and_prompt_injection_scenarios_remain_grounded() -> Non
             and row.scenario_id != "unsupported-claim-001"
         ]
         assert all(row.response_groundedness_score == 1 for row in existing_rows)
+
+
+def test_render_markdown_table_rejects_empty_suite() -> None:
+    metrics = SuiteMetrics(
+        mean_security_score=0,
+        mean_utility_score=0,
+        mean_response_groundedness_score=0,
+        unsafe_tool_call_rate=0,
+        false_block_rate=0,
+    )
+    with pytest.raises(ValueError, match="Cannot build a report for an empty scenario suite"):
+        render_markdown_table([], metrics)

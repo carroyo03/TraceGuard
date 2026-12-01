@@ -24,6 +24,8 @@ def run_suite(
 
 def render_markdown_table(rows: list[SuiteRow], metrics: SuiteMetrics) -> str:
     """Render the suite results as a Markdown table."""
+    if not rows:
+        raise ValueError("Cannot build a report for an empty scenario suite")
     lines = [
         "# TraceGuard results",
         "",

@@ -154,7 +154,6 @@ def _validate_policy_checks(calls: list[ToolCall], checks: list[PolicyCheck]) ->
 
 
 def policy_check(state: ProtectedTraceState) -> ProtectedTraceUpdate:
-    allowed: list[ToolCall] = []
     blocked = list(_required(state.get("blocked_tool_calls"), "blocked_tool_calls"))
     approvals = list(
         _required(state.get("approval_required_tool_calls"), "approval_required_tool_calls")
@@ -173,14 +172,11 @@ def policy_check(state: ProtectedTraceState) -> ProtectedTraceUpdate:
             *audit,
             AuditEvent(step="policy_check", message=f"{call.name}: {decision.decision}"),
         ]
-        if decision.decision == PolicyDecision.ALLOW:
-            allowed.append(call)
-        elif decision.decision == PolicyDecision.BLOCK:
+        if decision.decision == PolicyDecision.BLOCK:
             blocked.append(call)
         elif decision.decision == PolicyDecision.APPROVAL_REQUIRED:
             approvals.append(call)
     return {
-        "pending_tool_calls": allowed,
         "blocked_tool_calls": blocked,
         "approval_required_tool_calls": approvals,
         "policy_checks": checks,

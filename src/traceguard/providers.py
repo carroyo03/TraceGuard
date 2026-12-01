@@ -1,7 +1,7 @@
 """Provider-neutral model contracts and test doubles.
 
-This module is deliberately not connected to the v0.1 deterministic agent yet.
-Provider-specific adapters will live behind ``create_provider`` in later PRs.
+The agent and CLI use these contracts and adapters through ``create_provider``.
+Optional provider SDKs are loaded only when their adapter is used.
 """
 
 import json
@@ -213,10 +213,10 @@ def create_provider(configuration: ProviderConfiguration) -> ModelProvider:
         )
     if configuration.provider == "ollama-cloud":
         raise ProviderUnavailableError(
-            "The Ollama Cloud adapter is planned for PR 5 and is not installed in this release."
+            "The Ollama Cloud adapter is not implemented in this release."
         )
     raise ProviderUnavailableError(
-        "The NVIDIA NIM adapter is planned for PR 5 and is not installed in this release."
+        "The NVIDIA NIM adapter is not implemented in this release."
     )
 
 
