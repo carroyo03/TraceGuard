@@ -25,11 +25,11 @@ dev = [
 
 [build-system]
 requires = ["flit_core>=3.11,<5"]
-build-backend = "traceguard_build"
-backend-path = ["."]
+build-backend = "flit_core.buildapi"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 addopts = "-q"
 
 [tool.ruff]

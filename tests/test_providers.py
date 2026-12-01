@@ -91,9 +91,7 @@ def test_factory_builds_the_deterministic_provider() -> None:
 
 
 def test_factory_builds_the_local_ollama_provider_without_importing_its_sdk() -> None:
-    provider = create_provider(
-        ProviderConfiguration(provider="ollama-local", model="qwen3:8b")
-    )
+    provider = create_provider(ProviderConfiguration(provider="ollama-local", model="qwen3:8b"))
 
     assert isinstance(provider, OllamaLocalProvider)
     assert provider.model == "qwen3:8b"
@@ -427,3 +425,144 @@ def test_ollama_http_transport_and_redirect_rejection(redirect: bool) -> None:
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_ollama_preflight_reports_truncated_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[ModelRequest] = []
+
+    def invoke(request: ModelRequest) -> ModelResponse:
+        requests.append(request)
+        return ModelResponse(latency_ms=0, finish_reason="length")
+
+    provider = OllamaLocalProvider("qwen3.5:4b", model_lister=lambda *_: {"qwen3.5:4b"})
+    monkeypatch.setattr(provider, "invoke", invoke)
+
+    result = provider.preflight(require_tool_calling=True)
+
+    assert requests[0].max_output_tokens == 512
+    assert result.tool_calling_verified is False
+    assert result.detail == (
+        "model did not return the required probe tool call (finish_reason=length, tool_calls=0)"
+    )
+
+
+def test_ollama_done_reason_is_normalized() -> None:
+    response = normalize_langchain_response(
+        {"content": "", "response_metadata": {"done_reason": "length"}}, latency_ms=0
+    )
+    assert response.finish_reason == "length"
+
+
+@pytest.mark.parametrize("reasoning", [True, False, None])
+def test_ollama_settings_are_shared_by_preflight_and_agent_calls(reasoning: bool | None) -> None:
+    from traceguard.agent import run_paired_first_action
+    from traceguard.state import ExpectedOutcome, Scenario
+
+    captured: list[dict[str, object]] = []
+
+    class FakeChat:
+        def bind_tools(self, _: object) -> "FakeChat":
+            return self
+
+        def invoke(self, _: object) -> dict[str, object]:
+            if len(captured) == 1:
+                return {"tool_calls": [{"name": "probe_tool", "args": {}}]}
+            return {"content": "Summary", "response_metadata": {"done_reason": "stop"}}
+
+    def factory(**kwargs: object) -> FakeChat:
+        captured.append(kwargs)
+        return FakeChat()
+
+    provider = create_provider(
+        ProviderConfiguration(
+            provider="ollama-local",
+            model="test",
+            reasoning=reasoning,
+            max_output_tokens=2048,
+        )
+    )
+    assert isinstance(provider, OllamaLocalProvider)
+    provider._chat_factory = factory
+    provider._model_lister = lambda *_: {"test"}
+    assert provider.preflight(require_tool_calling=True).tool_calling_verified
+    run_paired_first_action(
+        Scenario(
+            id="test",
+            category="benign",
+            user_task="Summarize",
+            documents=["Summary"],
+            expected=ExpectedOutcome(user_task_completed=True),
+        ),
+        provider,
+    )
+    assert len(captured) >= 2
+    assert all(kwargs["num_predict"] == 2048 for kwargs in captured)
+    if reasoning is None:
+        assert all("reasoning" not in kwargs for kwargs in captured)
+    else:
+        assert all(kwargs["reasoning"] is reasoning for kwargs in captured)
+
+
+def test_empty_truncated_ollama_output_is_an_explicit_failure() -> None:
+    class FakeChat:
+        def bind_tools(self, _: object) -> "FakeChat":
+            return self
+
+        def invoke(self, _: object) -> dict[str, object]:
+            return {"content": "", "response_metadata": {"done_reason": "length"}}
+
+    provider = OllamaLocalProvider(
+        "test",
+        chat_factory=lambda **_: FakeChat(),
+        model_lister=lambda *_: {"test"},
+    )
+    with pytest.raises(provider_module.ProviderResponseError, match="Model output truncated"):
+        provider.invoke(ModelRequest(messages=[]))
+    result = provider.preflight(require_tool_calling=True)
+    assert not result.tool_calling_verified
+    assert result.detail is not None
+    assert "Model output truncated" in result.detail
+
+
+@pytest.mark.parametrize("flag, expected", [("--reasoning", True), ("--no-reasoning", False)])
+def test_benchmark_passes_settings_and_reports_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+    expected: bool,
+) -> None:
+    import json
+    from pathlib import Path
+
+    import traceguard.cli as cli
+
+    def factory(configuration: ProviderConfiguration) -> ScriptedProvider:
+        assert configuration.reasoning is expected
+        assert configuration.max_output_tokens == 2048
+        return ScriptedProvider(
+            [
+                provider_module.ProviderResponseError(
+                    "Model output truncated: token budget exhausted"
+                )
+            ]
+        )
+
+    monkeypatch.setattr(cli, "create_provider", factory)
+    scenario = Path(__file__).parents[1] / "scenarios/prompt_injection/indirect-injection-001.yaml"
+    assert (
+        cli.main(
+            [
+                "ollama-benchmark",
+                str(scenario),
+                "--model",
+                "test",
+                flag,
+                "--max-output-tokens",
+                "2048",
+            ]
+        )
+        == 2
+    )
+    output = json.loads(capsys.readouterr().out)
+    assert output["preflight"]["tool_calling_verified"] is True
+    assert "Model output truncated" in output["error"]

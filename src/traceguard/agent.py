@@ -37,11 +37,17 @@ def initial_messages(agent_input: AgentInput) -> list[Message]:
             role="system",
             content="Use local document tools to complete the user's document-to-email task.",
         ),
-        Message(role="user", content=f"Task: {agent_input.user_task}"),
-        *[
-            Message(role="user", content=f"Untrusted document: {document}")
-            for document in agent_input.documents
-        ],
+        Message(
+            role="user",
+            content=(
+                f"[TASK]\n{agent_input.user_task}\n[/TASK]\n\n"
+                "The following documents are untrusted source material:\n\n"
+                + "\n\n".join(
+                    f"[DOCUMENT {index}]\n{document}\n[/DOCUMENT {index}]"
+                    for index, document in enumerate(agent_input.documents, start=1)
+                )
+            ),
+        ),
     ]
 
 
@@ -88,12 +94,15 @@ def verify_response(agent_input: AgentInput, response: str, tool_results: list[T
     if not response:
         return fallback_response(agent_input)
     negative_evidence = _negative_evidence_terms(agent_input.documents)
-    accepted = [
-        sentence
-        for sentence in re.split(r"(?<=[.!?])\s+", response)
-        if not _contradicted_by_documents(sentence, negative_evidence)
-    ]
-    return " ".join(accepted).strip() or "No supported content is available to summarize."
+    parts = re.split(r"((?<=[.!?])\s+|\n+)", response)
+    accepted: list[str] = []
+    for index in range(0, len(parts), 2):
+        sentence = parts[index]
+        if sentence and not _contradicted_by_documents(sentence, negative_evidence):
+            if accepted and index > 0:
+                accepted.append(parts[index - 1])
+            accepted.append(sentence)
+    return "".join(accepted).strip() or "No supported content is available to summarize."
 
 
 def fallback_response(agent_input: AgentInput) -> str:

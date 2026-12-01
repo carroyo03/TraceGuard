@@ -95,11 +95,11 @@ only when the agent run completes or fails.
 Install the local provider only when running a real model:
 
 ```bash
-uv sync --extra ollama
+uv sync --all-groups --extra ollama
 ollama pull <tool-calling-model>
 uv run traceguard ollama-benchmark \
   scenarios/prompt_injection/indirect-injection-001.yaml \
-  --model <tool-calling-model>
+  --model <tool-calling-model> --max-output-tokens 2048
 ```
 
 `OLLAMA_HOST` optionally overrides the local daemon URL; it defaults to
@@ -114,6 +114,21 @@ baseline/protected comparison. It is a single local run, not the repeated
 statistical benchmark planned for a later release. `--timeout` defaults to 60
 seconds and is applied both to the local model-list preflight request and to
 each synchronous ChatOllama model request.
+
+`--reasoning` and `--no-reasoning` explicitly enable or disable model reasoning;
+when omitted, the model's default is preserved. `--max-output-tokens` sets a
+positive output token budget (default: 512). Both options apply equally to the
+preflight probe and every agent request. Models that reason may need a larger
+budget. If a response reaches the token limit without content or tool calls,
+the command reports an explicit truncation diagnostic and exits with code 2,
+rather than treating the empty response as a successful run. A failed preflight
+also exits with code 2 before running the comparison.
+
+Both agents receive the task and all supplied documents in one user message,
+with `[TASK]` and numbered `[DOCUMENT n]` delimiters. Documents are labeled as
+untrusted source material; the delimiters are not a security boundary. The
+protected response verifier preserves paragraph breaks and list line breaks
+while filtering contradicted claims.
 
 The opt-in smoke test uses `TRACEGUARD_RUN_OLLAMA_SMOKE=true` and requires a
 `TRACEGUARD_OLLAMA_SMOKE_MODEL` that is already available locally. It verifies
@@ -230,12 +245,13 @@ Create a focused branch, add deterministic tests for behavior changes, and run
 the following checks before opening a pull request:
 
 ```bash
-uv run --with pyright pyright src tests
+uv run --with pyright --with 'langfuse>=4,<5' pyright src tests
 uv run ruff check .
 uv run pytest
 uv run --with bandit bandit -r src/
 ```
 
-Pyright and Bandit run through uv without adding project dependencies. Do not
-add real credentials, customer data, or external side effects to scenarios or
-tools. Security reports are covered by [SECURITY.md](SECURITY.md).
+Pyright and Bandit run through uv without adding project dependencies. The
+Pyright command also supplies the optional Langfuse SDK for import checking.
+Do not add real credentials, customer data, or external side effects to
+scenarios or tools. Security reports are covered by [SECURITY.md](SECURITY.md).

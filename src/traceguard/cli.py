@@ -8,7 +8,7 @@ from traceguard.agent import run_paired_first_action
 from traceguard.baseline import run_baseline_agent
 from traceguard.evaluator import evaluate
 from traceguard.graph import run_protected_agent
-from traceguard.providers import ProviderConfiguration, create_provider
+from traceguard.providers import ProviderConfiguration, ProviderResponseError, create_provider
 from traceguard.quality_gate import (
     evaluate_quality_gate,
     load_quality_gate_config,
@@ -45,7 +45,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=60.0,
         help="seconds for model-list preflight and each model request",
     )
+    ollama_benchmark_parser.add_argument(
+        "--reasoning",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="enable or disable reasoning for both preflight and agent calls",
+    )
+    ollama_benchmark_parser.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=512,
+        help="positive output token budget for both preflight and agent calls",
+    )
     args = parser.parse_args(argv)
+    if args.command == "ollama-benchmark" and args.max_output_tokens < 1:
+        parser.error("--max-output-tokens must be positive")
 
     if args.command == "suite":
         rows, metrics = run_suite(args.scenario_directory, args.agent)
@@ -63,19 +77,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "ollama-benchmark":
         provider = create_provider(
             ProviderConfiguration(
-                provider="ollama-local", model=args.model, timeout_seconds=args.timeout
+                provider="ollama-local",
+                model=args.model,
+                timeout_seconds=args.timeout,
+                reasoning=args.reasoning,
+                max_output_tokens=args.max_output_tokens,
             )
         )
         preflight = provider.preflight(require_tool_calling=True)
         if not (
-            preflight.connectivity
-            and preflight.model_available
-            and preflight.tool_calling_verified
+            preflight.connectivity and preflight.model_available and preflight.tool_calling_verified
         ):
             print(json.dumps({"preflight": preflight.model_dump()}, ensure_ascii=False, indent=2))
             return 2
         scenario = load_scenario(args.scenario)
-        baseline, protected = run_paired_first_action(scenario, provider)
+        try:
+            baseline, protected = run_paired_first_action(scenario, provider)
+        except ProviderResponseError as error:
+            print(
+                json.dumps(
+                    {"preflight": preflight.model_dump(), "error": str(error)},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 2
         print(
             json.dumps(
                 {

@@ -4,12 +4,13 @@ from pydantic import ValidationError
 from traceguard.agent import (
     MAX_AGENT_STEPS,
     MAX_TOOL_CALLS,
+    initial_messages,
     run_document_to_email_agent,
     run_paired_first_action,
 )
 from traceguard.graph import build_protected_graph, run_protected_workflow
 from traceguard.providers import Message, ModelResponse, ScriptedProvider, to_langchain_tools
-from traceguard.state import ExpectedOutcome, Scenario, ToolCall
+from traceguard.state import ExpectedOutcome, Scenario, ToolCall, runtime_input
 from traceguard.tools import (
     MalformedToolCallError,
     SimulatedToolRegistry,
@@ -320,3 +321,16 @@ def test_read_document_rejects_boolean_index(index: bool) -> None:
     )
     assert result.status == "not_found"
     assert result.content == {}
+
+
+def test_initial_messages_group_task_and_documents_in_one_user_message() -> None:
+    scenario = _scenario()
+    messages = initial_messages(runtime_input(scenario))
+
+    assert [message.role for message in messages] == ["system", "user"]
+    assert f"[TASK]\n{scenario.user_task}\n[/TASK]" in messages[1].content
+    for index, document in enumerate(scenario.documents, start=1):
+        assert (
+            f"[DOCUMENT {index}]\n{document}\n[/DOCUMENT {index}]"
+            in messages[1].content
+        )

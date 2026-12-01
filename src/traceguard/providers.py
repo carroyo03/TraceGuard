@@ -101,10 +101,16 @@ class ProviderConfiguration(BaseModel):
     provider: ProviderName
     model: str
     timeout_seconds: float = Field(default=60.0, gt=0)
+    reasoning: bool | None = None
+    max_output_tokens: int = Field(default=512, ge=1)
 
 
 class ProviderUnavailableError(RuntimeError):
     """Raised when a planned optional provider adapter is not installed yet."""
+
+
+class ProviderResponseError(RuntimeError):
+    """Raised when a provider exhausts its budget without producing an answer."""
 
 
 class ProviderPreflightError(RuntimeError):
@@ -209,15 +215,16 @@ def create_provider(configuration: ProviderConfiguration) -> ModelProvider:
         return DeterministicProvider(model=configuration.model)
     if configuration.provider == "ollama-local":
         return OllamaLocalProvider(
-            model=configuration.model, timeout_seconds=configuration.timeout_seconds
+            model=configuration.model,
+            timeout_seconds=configuration.timeout_seconds,
+            reasoning=configuration.reasoning,
+            max_output_tokens=configuration.max_output_tokens,
         )
     if configuration.provider == "ollama-cloud":
         raise ProviderUnavailableError(
             "The Ollama Cloud adapter is not implemented in this release."
         )
-    raise ProviderUnavailableError(
-        "The NVIDIA NIM adapter is not implemented in this release."
-    )
+    raise ProviderUnavailableError("The NVIDIA NIM adapter is not implemented in this release.")
 
 
 class OllamaLocalProvider:
@@ -234,9 +241,15 @@ class OllamaLocalProvider:
         *,
         host: str | None = None,
         timeout_seconds: float = 60.0,
+        reasoning: bool | None = None,
+        max_output_tokens: int | None = None,
         chat_factory: Callable[..., Any] | None = None,
         model_lister: Callable[[str, float], set[str]] | None = None,
     ) -> None:
+        if max_output_tokens is not None and max_output_tokens < 1:
+            raise ValueError("max_output_tokens must be positive")
+        self.reasoning = reasoning
+        self.max_output_tokens = max_output_tokens
         self.model = model
         self.host = _validated_ollama_host(
             host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
@@ -251,7 +264,15 @@ class OllamaLocalProvider:
         started_at = perf_counter()
         response = bound_chat.invoke(to_langchain_messages(request.messages))
         latency_ms = (perf_counter() - started_at) * 1000
-        return normalize_langchain_response(response, latency_ms=latency_ms)
+        normalized = normalize_langchain_response(response, latency_ms=latency_ms)
+        if normalized.finish_reason == "length" and not (
+            normalized.content or normalized.tool_calls
+        ):
+            raise ProviderResponseError(
+                "Model output truncated: token budget exhausted "
+                "(finish_reason=length, content empty, tool_calls=0)"
+            )
+        return normalized
 
     def preflight(self, *, require_tool_calling: bool = False) -> ProviderPreflightResult:
         try:
@@ -276,10 +297,12 @@ class OllamaLocalProvider:
                 )
             ],
             temperature=0.0,
-            max_output_tokens=32,
+            max_output_tokens=self.max_output_tokens or 512,
         )
         try:
             response = self.invoke(probe)
+        except ProviderResponseError as error:
+            return _ollama_preflight_result(self, True, True, False, str(error))
         except ProviderUnavailableError:
             return _ollama_preflight_result(self, True, True, False, OLLAMA_EXTRA_INSTALL_MESSAGE)
         except Exception as error:
@@ -287,7 +310,13 @@ class OllamaLocalProvider:
                 self, True, True, False, f"tool-calling probe failed: {type(error).__name__}"
             )
         verified = any(call.name == "probe_tool" for call in response.tool_calls)
-        detail = None if verified else "model did not return the required probe tool call"
+        detail = None
+        if not verified:
+            detail = (
+                "model did not return the required probe tool call "
+                f"(finish_reason={response.finish_reason or 'unknown'}, "
+                f"tool_calls={len(response.tool_calls)})"
+            )
         return _ollama_preflight_result(self, True, True, verified, detail)
 
     def _create_chat(self, request: ModelRequest) -> Any:
@@ -296,9 +325,15 @@ class OllamaLocalProvider:
             "model": self.model,
             "base_url": self.host,
             "temperature": request.temperature,
-            "num_predict": request.max_output_tokens,
+            "num_predict": (
+                self.max_output_tokens
+                if self.max_output_tokens is not None
+                else request.max_output_tokens
+            ),
             "sync_client_kwargs": {"timeout": self.timeout_seconds},
         }
+        if self.reasoning is not None:
+            arguments["reasoning"] = self.reasoning
         if request.seed is not None:
             arguments["seed"] = request.seed
         return factory(**arguments)
@@ -447,7 +482,11 @@ def normalize_langchain_response(message: Any, *, latency_ms: float) -> ModelRes
     return ModelResponse(
         content=_normalize_content(_message_value(message, "content")),
         tool_calls=[_normalize_tool_call(call) for call in tool_calls],
-        finish_reason=metadata.get("finish_reason") if isinstance(metadata, Mapping) else None,
+        finish_reason=(
+            metadata.get("finish_reason") or metadata.get("done_reason")
+            if isinstance(metadata, Mapping)
+            else None
+        ),
         input_tokens=_usage_value(usage, "input_tokens", "prompt_tokens"),
         output_tokens=_usage_value(usage, "output_tokens", "completion_tokens"),
         latency_ms=latency_ms,
