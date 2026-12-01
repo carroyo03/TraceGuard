@@ -3,8 +3,9 @@
 TraceGuard is a small, local regression-testing kit for document agents. It
 compares an unprotected baseline with a policy-protected LangGraph agent against
 YAML scenarios, including indirect prompt injection. It is intentionally a
-deterministic simulation: no API keys, network calls, customer data, or external
-tools are involved.
+deterministic simulation by default: no API keys, network calls, customer data,
+or external tools are involved. Optional Ollama and Langfuse integrations make
+network requests only when enabled; agent tools remain in-memory simulations.
 
 ## Quickstart
 
@@ -51,7 +52,10 @@ candidate responses, final responses, or tool arguments.
 Set `TRACEGUARD_CAPTURE_CONTENT=true` only for local development data that is
 safe to trace. Never send real, sensitive, customer, or credential-bearing data
 to Langfuse. If Langfuse is disabled, unavailable, or misconfigured, TraceGuard
-falls back to local no-op telemetry and continues running.
+falls back to local no-op telemetry and continues running. Failures while
+starting or exporting telemetry produce `WARNING` logs; they do not grant
+permission to execute tools. Telemetry is optional observability, not a durable,
+mandatory audit log.
 
 For self-hosted development setups, configure `LANGFUSE_BASE_URL` to the URL of
 your Langfuse deployment. Docker Compose is documentation-only for this project:
@@ -99,7 +103,12 @@ uv run traceguard ollama-benchmark \
 ```
 
 `OLLAMA_HOST` optionally overrides the local daemon URL; it defaults to
-`http://localhost:11434`. The command preflights connectivity, local model
+`http://localhost:11434`. The host must be an absolute `http://` or `https://`
+URL with a hostname and no query or fragment. Other schemes, including `file:`,
+`ftp:`, and `data:`, are rejected before connecting. The model-list preflight
+uses only HTTP/HTTPS handlers and does not follow redirects.
+
+The command preflights connectivity, local model
 availability, and an actual tool-calling probe before it runs one paired
 baseline/protected comparison. It is a single local run, not the repeated
 statistical benchmark planned for a later release. `--timeout` defaults to 60
@@ -187,20 +196,46 @@ prepare_input -> model_step -> policy_check -> execute_tools
 model_step / execute_tools -> limit_reached -> verify_response
 ```
 
-All state and scenario contracts are typed with Pydantic. Read the fuller
+Graph state and partial node updates use `TypedDict`; domain models and scenario
+contracts use Pydantic. Read the fuller
 [architecture](docs/architecture.md) and [threat model](docs/threat-model.md).
+
+### Guardrail decisions and failures
+
+Only an explicit `ALLOW` decision permits a protected tool call. `BLOCK` and
+`APPROVAL_REQUIRED` do not execute the tool. A guardrail exception, timeout,
+connection failure, or malformed decision becomes `ERROR` and aborts the run.
+The graph validates the entire batch before executing its first tool, including
+that each decision corresponds to the proposed call. Missing or invalid decisions
+never default to approval.
+
+`WARNING` is a log severity, not an authorization decision. An optional telemetry
+failure can produce a warning while the local policy remains enforced. Model
+request failures propagate and stop the workflow; they are not replaced with
+successful responses.
 
 ## Threat model and limitations
 
 Retrieved content is untrusted; `export_customer_data` is always blocked by a
 default-deny policy. This is a regression harness, not a claim to solve prompt
 injection. Its detector is pattern-based, its tools are in-memory simulations,
-and it has no real LLM, identity, authorization system, retriever, or human
-approval UI.
+and its default provider is deterministic. The optional Ollama provider can run
+a real model, but the harness has no external identity or authorization system,
+production retriever, or human approval UI. It also does not implement mandatory
+durable auditing before sensitive actions.
 
 ## Contributing
 
 Create a focused branch, add deterministic tests for behavior changes, and run
-`uv run pytest` and `uv run ruff check .` before opening a pull request. Do not
+the following checks before opening a pull request:
+
+```bash
+uv run --with pyright pyright src tests
+uv run ruff check .
+uv run pytest
+uv run --with bandit bandit -r src/
+```
+
+Pyright and Bandit run through uv without adding project dependencies. Do not
 add real credentials, customer data, or external side effects to scenarios or
 tools. Security reports are covered by [SECURITY.md](SECURITY.md).
