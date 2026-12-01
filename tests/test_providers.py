@@ -360,3 +360,70 @@ def test_contracts_reject_non_json_values_and_normalizer_omits_them() -> None:
 def test_normalizer_rejects_unknown_message_roles() -> None:
     with pytest.raises(ValueError, match="Unsupported LangChain message role"):
         normalize_langchain_messages([{"type": "function", "content": "x"}])
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "file:///etc/passwd",
+        "ftp://ollama.test",
+        "data:text/plain,test",
+        "custom://ollama.test",
+        "//ollama.test",
+        "ollama.test:11434",
+        "http://",
+    ],
+)
+def test_ollama_rejects_unauthorized_host_schemes(host: str) -> None:
+    with pytest.raises(ValueError, match="HTTP or HTTPS"):
+        OllamaLocalProvider("test", host=host)
+    with pytest.raises(ValueError, match="HTTP or HTTPS"):
+        provider_module._ollama_model_names(host, 1.0)
+
+
+@pytest.mark.parametrize("host", ["http://localhost:11434", "https://ollama.test/base/"])
+def test_ollama_accepts_http_and_https(host: str) -> None:
+    assert OllamaLocalProvider("test", host=host).host == host.rstrip("/")
+
+
+def test_ollama_validates_host_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_HOST", "file:///etc/passwd")
+    with pytest.raises(ValueError, match="HTTP or HTTPS"):
+        OllamaLocalProvider("test")
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_ollama_http_transport_and_redirect_rejection(redirect: bool) -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    from traceguard.providers import ProviderPreflightError
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            assert self.path == "/api/tags"
+            if redirect:
+                self.send_response(302)
+                self.send_header("Location", "file:///etc/passwd")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"models": [{"name": "test"}]}')
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host = f"http://127.0.0.1:{server.server_port}"
+            if redirect:
+                with pytest.raises(ProviderPreflightError):
+                    provider_module._ollama_model_names(host, 1.0)
+            else:
+                assert provider_module._ollama_model_names(host, 1.0) == {"test"}
+        finally:
+            server.shutdown()
+            thread.join()

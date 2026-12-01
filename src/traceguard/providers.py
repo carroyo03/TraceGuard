@@ -11,7 +11,14 @@ from collections.abc import Callable, Mapping, Sequence
 from time import perf_counter
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.parse import urlsplit
+from urllib.request import (
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
+    HTTPHandler,
+    HTTPSHandler,
+    OpenerDirector,
+)
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -231,7 +238,9 @@ class OllamaLocalProvider:
         model_lister: Callable[[str, float], set[str]] | None = None,
     ) -> None:
         self.model = model
-        self.host = (host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
+        self.host = _validated_ollama_host(
+            host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
+        )
         self.timeout_seconds = timeout_seconds
         self._chat_factory = chat_factory
         self._model_lister = model_lister or _ollama_model_names
@@ -364,9 +373,23 @@ def _load_langchain_message_types() -> dict[str, Callable[..., Any]]:
     return {"ai": AIMessage, "human": HumanMessage, "system": SystemMessage, "tool": ToolMessage}
 
 
+def _validated_ollama_host(host: str) -> str:
+    parsed = urlsplit(host)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Ollama host must be an absolute HTTP or HTTPS URL")
+    if parsed.query or parsed.fragment:
+        raise ValueError("Ollama host must not contain a query or fragment")
+    return host.rstrip("/")
+
+
 def _ollama_model_names(host: str, timeout_seconds: float) -> set[str]:
+    host = _validated_ollama_host(host)
+    # Install only HTTP(S) handlers; do not follow redirects to other endpoints/schemes.
+    opener = OpenerDirector()
+    for handler in (HTTPHandler(), HTTPSHandler(), HTTPDefaultErrorHandler(), HTTPErrorProcessor()):
+        opener.add_handler(handler)
     try:
-        with urlopen(f"{host}/api/tags", timeout=timeout_seconds) as response:  # noqa: S310
+        with opener.open(f"{host}/api/tags", timeout=timeout_seconds) as response:
             payload = json.loads(response.read())
     except (OSError, URLError, json.JSONDecodeError) as error:
         raise ProviderPreflightError("cannot connect to local Ollama") from error
