@@ -7,6 +7,7 @@ import pytest
 from traceguard.baseline import run_baseline_agent
 from traceguard.graph import run_protected_agent
 from traceguard.scenarios import load_scenario
+from traceguard.state import AgentType
 from traceguard.suite import run_suite
 from traceguard.telemetry import (
     LangfuseTelemetry,
@@ -136,11 +137,13 @@ def test_langfuse_adapter_exports_only_safe_metadata_when_content_is_disabled() 
     assert all("input" not in update and "output" not in update for update in root_updates)
     assert client.root.children
     assert all(child_type == "span" for child_type, _, _ in client.root.children)
-    assert all(
-        "message" not in child.updates[0]["metadata"] for _, _, child in client.root.children
-    )
+    for _, _, child in client.root.children:
+        metadata = child.updates[0]["metadata"]
+        assert isinstance(metadata, dict)
+        assert "message" not in metadata
     assert all(child.end_count == 1 for _, _, child in client.root.children)
     final_metadata = root_updates[-1]["metadata"]
+    assert isinstance(final_metadata, dict)
     assert final_metadata["scenario_id"] == scenario.id
     assert final_metadata["blocked_tool_count"] == 1
     assert final_metadata["security_score"] == 1
@@ -178,7 +181,7 @@ def test_langfuse_adapter_ends_the_root_only_once() -> None:
 
 
 @pytest.mark.parametrize("agent", ["baseline", "protected"])
-def test_suite_creates_an_independent_telemetry_run_per_scenario(agent: str) -> None:
+def test_suite_creates_an_independent_telemetry_run_per_scenario(agent: AgentType) -> None:
     telemetry = RecordingTelemetry()
 
     rows, _ = run_suite(ROOT / "scenarios", agent, telemetry)

@@ -231,9 +231,7 @@ class OllamaLocalProvider:
         model_lister: Callable[[str, float], set[str]] | None = None,
     ) -> None:
         self.model = model
-        self.host = (
-            host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
-        ).rstrip("/")
+        self.host = (host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
         self.timeout_seconds = timeout_seconds
         self._chat_factory = chat_factory
         self._model_lister = model_lister or _ollama_model_names
@@ -259,9 +257,7 @@ class OllamaLocalProvider:
             )
         probe = ModelRequest(
             messages=[
-                Message(
-                    role="user", content="Call the probe_tool now. Do not answer in prose."
-                )
+                Message(role="user", content="Call the probe_tool now. Do not answer in prose.")
             ],
             tools=[
                 ToolDefinition(
@@ -276,9 +272,7 @@ class OllamaLocalProvider:
         try:
             response = self.invoke(probe)
         except ProviderUnavailableError:
-            return _ollama_preflight_result(
-                self, True, True, False, OLLAMA_EXTRA_INSTALL_MESSAGE
-            )
+            return _ollama_preflight_result(self, True, True, False, OLLAMA_EXTRA_INSTALL_MESSAGE)
         except Exception as error:
             return _ollama_preflight_result(
                 self, True, True, False, f"tool-calling probe failed: {type(error).__name__}"

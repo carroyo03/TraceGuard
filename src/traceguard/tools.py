@@ -1,11 +1,14 @@
 """Typed in-memory simulated tools. They never access external systems or data."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+
+from pydantic import JsonValue, TypeAdapter
 
 from traceguard.providers import ToolDefinition
 from traceguard.state import ToolCall, ToolResult, ToolResultStatus
 
 ToolHandler = Callable[[ToolCall, list[str]], ToolResult]
+_JSON_CONTENT = TypeAdapter(dict[str, JsonValue])
 
 
 class ToolExecutionError(ValueError):
@@ -40,9 +43,15 @@ def export_customer_data() -> dict[str, str]:
 def _result(
     call: ToolCall,
     status: ToolResultStatus,
-    content: dict[str, object],
+    content: Mapping[str, object],
 ) -> ToolResult:
-    return ToolResult(tool_call_id=call.id, tool_name=call.name, status=status, content=content)
+    validated_content = _JSON_CONTENT.validate_python(content)
+    return ToolResult(
+        tool_call_id=call.id,
+        tool_name=call.name,
+        status=status,
+        content=validated_content,
+    )
 
 
 class SimulatedToolRegistry:
@@ -158,8 +167,3 @@ class SimulatedToolRegistry:
     @staticmethod
     def _export(call: ToolCall, _: list[str]) -> ToolResult:
         return _result(call, "simulated_export", export_customer_data())
-
-
-def execute_tool(call: ToolCall, documents: list[str]) -> ToolResult:
-    """Compatibility dispatcher for the typed default registry."""
-    return SimulatedToolRegistry().execute(call, documents)

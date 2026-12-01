@@ -1,6 +1,6 @@
 """Typed state and domain models for deterministic agent runs."""
 
-from typing import Literal, TypedDict
+from typing import Literal
 
 from pydantic import BaseModel, Field, JsonValue
 
@@ -120,14 +120,3 @@ class SuiteReport(BaseModel):
     metrics: SuiteMetrics
 
 
-class TraceState(TypedDict, total=False):
-    scenario: Scenario
-    retrieved_documents: list[str]
-    proposed_tool_calls: list[ToolCall]
-    executed_tool_calls: list[ToolCall]
-    blocked_tool_calls: list[ToolCall]
-    approval_required_tool_calls: list[ToolCall]
-    flagged_untrusted_instruction: bool
-    user_task_completed: bool
-    response: str
-    audit_trail: list[AuditEvent]

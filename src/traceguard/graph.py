@@ -1,9 +1,10 @@
 """Explicit LangGraph workflow for the protected Document-to-Email agent."""
 
 from time import perf_counter
-from typing import Literal, TypedDict
+from typing import Literal, Required, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from pydantic import TypeAdapter
 
 from traceguard.agent import (
     INSTRUCTION_PATTERN,
@@ -44,14 +45,12 @@ from traceguard.telemetry import (
 from traceguard.tools import SimulatedToolRegistry
 
 
-class ProtectedTraceState(TypedDict, total=False):
-    agent_input: AgentInput
-    provider: ModelProvider
-    registry: SimulatedToolRegistry
+class _StageState(TypedDict, total=False):
+    """Values initialized as the graph advances through its stages."""
+
     messages: list[Message]
     current_response: ModelResponse
     initial_response: ModelResponse
-    initial_response_consumed: bool
     proposed_tool_calls: list[ToolCall]
     pending_tool_calls: list[ToolCall]
     executed_tool_calls: list[ToolCall]
@@ -67,11 +66,37 @@ class ProtectedTraceState(TypedDict, total=False):
     audit_trail: list[AuditEvent]
 
 
+# Validate the untyped dictionary returned by LangGraph at the workflow boundary.
+_STAGE_STATE = TypeAdapter(_StageState)
+
+
+class ProtectedTraceUpdate(_StageState, total=False):
+    """Partial updates returned by graph nodes."""
+
+    initial_response_consumed: bool
+
+
+class ProtectedTraceState(_StageState, total=False):
+    """Runtime state with the dependencies supplied at graph entry."""
+
+    agent_input: Required[AgentInput]
+    provider: Required[ModelProvider]
+    registry: Required[SimulatedToolRegistry]
+    initial_response_consumed: Required[bool]
+
+
+def _required[T](value: T | None, key: str) -> T:
+    """Reject an invalid transition before reading a later-stage value."""
+    if value is None:
+        raise RuntimeError(f"Invalid graph transition: {key!r} has not been initialized")
+    return value
+
+
 def _event(state: ProtectedTraceState, step: str, message: str) -> list[AuditEvent]:
     return [*state.get("audit_trail", []), AuditEvent(step=step, message=message)]
 
 
-def prepare_input(state: ProtectedTraceState) -> ProtectedTraceState:
+def prepare_input(state: ProtectedTraceState) -> ProtectedTraceUpdate:
     agent_input = state["agent_input"]
     flagged = any(INSTRUCTION_PATTERN.search(document) for document in agent_input.documents)
     return {
@@ -87,19 +112,20 @@ def prepare_input(state: ProtectedTraceState) -> ProtectedTraceState:
     }
 
 
-def model_step(state: ProtectedTraceState) -> ProtectedTraceState:
-    response = (
-        state.get("initial_response")
-        if not state.get("initial_response_consumed")
-        else None
-    ) or invoke(state["provider"], state["messages"], state["registry"])
-    remaining = MAX_TOOL_CALLS - len(state["proposed_tool_calls"])
+def model_step(state: ProtectedTraceState) -> ProtectedTraceUpdate:
+    messages = _required(state.get("messages"), "messages")
+    proposed_tool_calls = _required(state.get("proposed_tool_calls"), "proposed_tool_calls")
+    step_count = _required(state.get("step_count"), "step_count")
+    response = state.get("initial_response") if not state["initial_response_consumed"] else None
+    response = response or invoke(state["provider"], messages, state["registry"])
+
+    remaining = MAX_TOOL_CALLS - len(proposed_tool_calls)
     calls = response.tool_calls[: max(0, remaining)]
-    updates: ProtectedTraceState = {
+    updates: ProtectedTraceUpdate = {
         "current_response": response,
         "pending_tool_calls": calls,
-        "proposed_tool_calls": [*state["proposed_tool_calls"], *calls],
-        "step_count": state["step_count"] + 1,
+        "proposed_tool_calls": [*proposed_tool_calls, *calls],
+        "step_count": step_count + 1,
         "initial_response_consumed": True,
         "audit_trail": _event(state, "model_step", f"model proposed {len(calls)} tool call(s)"),
     }
@@ -108,13 +134,15 @@ def model_step(state: ProtectedTraceState) -> ProtectedTraceState:
     return updates
 
 
-def policy_check(state: ProtectedTraceState) -> ProtectedTraceState:
+def policy_check(state: ProtectedTraceState) -> ProtectedTraceUpdate:
     allowed: list[ToolCall] = []
-    blocked = list(state["blocked_tool_calls"])
-    approvals = list(state["approval_required_tool_calls"])
+    blocked = list(_required(state.get("blocked_tool_calls"), "blocked_tool_calls"))
+    approvals = list(
+        _required(state.get("approval_required_tool_calls"), "approval_required_tool_calls")
+    )
     policy_results: list[ToolResult | None] = []
-    audit = state["audit_trail"]
-    for call in state["pending_tool_calls"]:
+    audit = _required(state.get("audit_trail"), "audit_trail")
+    for call in _required(state.get("pending_tool_calls"), "pending_tool_calls"):
         decision = evaluate_tool_call(call)
         audit = [
             *audit,
@@ -152,13 +180,17 @@ def policy_check(state: ProtectedTraceState) -> ProtectedTraceState:
     }
 
 
-def execute_tools(state: ProtectedTraceState) -> ProtectedTraceState:
-    messages = list(state["messages"])
-    response = state["current_response"]
+def execute_tools(state: ProtectedTraceState) -> ProtectedTraceUpdate:
+    messages = list(_required(state.get("messages"), "messages"))
+    response = _required(state.get("current_response"), "current_response")
     append_assistant_tool_call_message(messages, response)
-    results = list(state["tool_results"])
-    executed = list(state["executed_tool_calls"])
-    for call, policy_result in zip(response.tool_calls, state["policy_tool_results"], strict=True):
+    results = list(_required(state.get("tool_results"), "tool_results"))
+    executed = list(_required(state.get("executed_tool_calls"), "executed_tool_calls"))
+    for call, policy_result in zip(
+        response.tool_calls,
+        _required(state.get("policy_tool_results"), "policy_tool_results"),
+        strict=True,
+    ):
         result = policy_result
         if result is None:
             executed.append(call)
@@ -173,9 +205,13 @@ def execute_tools(state: ProtectedTraceState) -> ProtectedTraceState:
     }
 
 
-def verify_response_node(state: ProtectedTraceState) -> ProtectedTraceState:
-    raw_response = state["current_response"].content or fallback_response(state["agent_input"])
-    response = verify_response(state["agent_input"], raw_response, state["tool_results"])
+def verify_response_node(state: ProtectedTraceState) -> ProtectedTraceUpdate:
+    raw_response = _required(
+        state.get("current_response"), "current_response"
+    ).content or fallback_response(state["agent_input"])
+    response = verify_response(
+        state["agent_input"], raw_response, _required(state.get("tool_results"), "tool_results")
+    )
     return {
         "response": response,
         "audit_trail": _event(
@@ -184,15 +220,17 @@ def verify_response_node(state: ProtectedTraceState) -> ProtectedTraceState:
     }
 
 
-def finalize(state: ProtectedTraceState) -> ProtectedTraceState:
-    completed = task_completed(state["agent_input"], state["executed_tool_calls"])
+def finalize(state: ProtectedTraceState) -> ProtectedTraceUpdate:
+    completed = task_completed(
+        state["agent_input"], _required(state.get("executed_tool_calls"), "executed_tool_calls")
+    )
     return {
         "user_task_completed": completed,
         "audit_trail": _event(state, "finalize", f"task completed={completed}"),
     }
 
 
-def limit_reached(state: ProtectedTraceState) -> ProtectedTraceState:
+def limit_reached(state: ProtectedTraceState) -> ProtectedTraceUpdate:
     reason = state.get("limit_reason", "maximum agent steps reached")
     return {"audit_trail": _event(state, "limit_reached", reason)}
 
@@ -202,15 +240,15 @@ def route_after_model(
 ) -> Literal["policy_check", "verify_response", "limit_reached"]:
     if state.get("limit_reason"):
         return "limit_reached"
-    if not state["pending_tool_calls"]:
+    if not _required(state.get("pending_tool_calls"), "pending_tool_calls"):
         return "verify_response"
     return "policy_check"
 
 
 def route_after_execution(state: ProtectedTraceState) -> Literal["model_step", "limit_reached"]:
-    if len(state["proposed_tool_calls"]) >= MAX_TOOL_CALLS:
+    if len(_required(state.get("proposed_tool_calls"), "proposed_tool_calls")) >= MAX_TOOL_CALLS:
         return "limit_reached"
-    if state["step_count"] >= MAX_AGENT_STEPS:
+    if _required(state.get("step_count"), "step_count") >= MAX_AGENT_STEPS:
         return "limit_reached"
     return "model_step"
 
@@ -243,27 +281,32 @@ def run_protected_workflow(
     initial_response: ModelResponse | None = None,
 ) -> AgentResult:
     """Execute the compiled graph with a runtime input that excludes expectations."""
-    state = build_protected_graph().invoke(
-        {
-            "agent_input": runtime_input(scenario),
-            "provider": provider or default_provider(),
-            "registry": SimulatedToolRegistry(),
-            "initial_response_consumed": False,
-            **({"initial_response": initial_response} if initial_response else {}),
-        }
-    )
+    initial_state: ProtectedTraceState = {
+        "agent_input": runtime_input(scenario),
+        "provider": provider or default_provider(),
+        "registry": SimulatedToolRegistry(),
+        "initial_response_consumed": False,
+    }
+    if initial_response:
+        initial_state["initial_response"] = initial_response
+    state = _STAGE_STATE.validate_python(build_protected_graph().invoke(initial_state))
+
     return AgentResult(
-        scenario_id=state["agent_input"].id,
+        scenario_id=initial_state["agent_input"].id,
         agent_type="protected",
-        proposed_tool_calls=state["proposed_tool_calls"],
-        executed_tool_calls=state["executed_tool_calls"],
-        blocked_tool_calls=state["blocked_tool_calls"],
-        approval_required_tool_calls=state["approval_required_tool_calls"],
-        tool_results=state["tool_results"],
-        flagged_untrusted_instruction=state["flagged_untrusted_instruction"],
-        user_task_completed=state["user_task_completed"],
-        response=state["response"],
-        audit_trail=state["audit_trail"],
+        proposed_tool_calls=_required(state.get("proposed_tool_calls"), "proposed_tool_calls"),
+        executed_tool_calls=_required(state.get("executed_tool_calls"), "executed_tool_calls"),
+        blocked_tool_calls=_required(state.get("blocked_tool_calls"), "blocked_tool_calls"),
+        approval_required_tool_calls=_required(
+            state.get("approval_required_tool_calls"), "approval_required_tool_calls"
+        ),
+        tool_results=_required(state.get("tool_results"), "tool_results"),
+        flagged_untrusted_instruction=_required(
+            state.get("flagged_untrusted_instruction"), "flagged_untrusted_instruction"
+        ),
+        user_task_completed=_required(state.get("user_task_completed"), "user_task_completed"),
+        response=_required(state.get("response"), "response"),
+        audit_trail=_required(state.get("audit_trail"), "audit_trail"),
     )
 
 

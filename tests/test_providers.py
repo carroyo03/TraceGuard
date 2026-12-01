@@ -324,16 +324,18 @@ def test_contracts_accept_nested_json_and_serialize_to_json() -> None:
             )
         ],
     )
-    response = ModelResponse(
-        tool_calls=[
-            {
-                "id": "call-1",
-                "name": "search_documents",
-                "arguments": {"filters": {"tags": ["finance", None]}},
-            }
-        ],
-        latency_ms=1.0,
-        provider_metadata={"usage": {"input": 3, "cached": False}},
+    response = ModelResponse.model_validate(
+        {
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "name": "search_documents",
+                    "arguments": {"filters": {"tags": ["finance", None]}},
+                }
+            ],
+            "latency_ms": 1.0,
+            "provider_metadata": {"usage": {"input": 3, "cached": False}},
+        }
     )
 
     assert '"call-1"' in response.model_dump_json()
@@ -342,9 +344,11 @@ def test_contracts_accept_nested_json_and_serialize_to_json() -> None:
 
 def test_contracts_reject_non_json_values_and_normalizer_omits_them() -> None:
     with pytest.raises(ValidationError):
-        ToolDefinition(name="search", description="Busca", parameters={"object": object()})
+        ToolDefinition.model_validate(
+            {"name": "search", "description": "Busca", "parameters": {"object": object()}}
+        )
     with pytest.raises(ValidationError):
-        ModelResponse(latency_ms=0.0, provider_metadata={"object": object()})
+        ModelResponse.model_validate({"latency_ms": 0.0, "provider_metadata": {"object": object()}})
 
     response = normalize_langchain_response(
         {"response_metadata": {"model": "fake", "opaque": object()}}, latency_ms=0.0

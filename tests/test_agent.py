@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from traceguard.agent import (
     MAX_AGENT_STEPS,
@@ -9,7 +10,12 @@ from traceguard.agent import (
 from traceguard.graph import build_protected_graph, run_protected_workflow
 from traceguard.providers import Message, ModelResponse, ScriptedProvider, to_langchain_tools
 from traceguard.state import ExpectedOutcome, Scenario, ToolCall
-from traceguard.tools import MalformedToolCallError, SimulatedToolRegistry, UnknownToolCallError
+from traceguard.tools import (
+    MalformedToolCallError,
+    SimulatedToolRegistry,
+    UnknownToolCallError,
+    _result,
+)
 
 
 def _scenario(*, expected: ExpectedOutcome | None = None) -> Scenario:
@@ -36,10 +42,13 @@ def test_registry_exposes_only_the_document_to_email_simulated_tools() -> None:
 
 
 def test_registry_exposes_complete_json_schemas_to_langchain() -> None:
-    schemas = {
-        tool["function"]["name"]: tool["function"]["parameters"]
-        for tool in to_langchain_tools(SimulatedToolRegistry().definitions)
-    }
+    schemas = {}
+    for tool in to_langchain_tools(SimulatedToolRegistry().definitions):
+        function = tool["function"]
+        assert isinstance(function, dict)
+        name = function["name"]
+        assert isinstance(name, str)
+        schemas[name] = function["parameters"]
 
     assert schemas == {
         "search_documents": {
@@ -290,3 +299,14 @@ def test_tool_call_limit_emits_an_explicit_audit_event() -> None:
         event.step == "limit_reached" and event.message == "maximum tool calls reached"
         for event in result.audit_trail
     )
+
+
+def test_tool_result_validates_nested_json_content() -> None:
+    documents = ["Report.", "Notes."]
+    result = _result(ToolCall(name="search_documents"), "completed", {"documents": documents})
+
+    assert result.content == {"documents": documents}
+    assert result.model_dump_json()
+
+    with pytest.raises(ValidationError):
+        _result(ToolCall(name="search_documents"), "completed", {"documents": [object()]})
