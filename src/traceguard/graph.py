@@ -21,7 +21,12 @@ from traceguard.agent import (
     verify_response,
 )
 from traceguard.evaluator import evaluate
-from traceguard.policy import PolicyDecision, evaluate_tool_call
+from traceguard.policy import (
+    PolicyCheck,
+    PolicyDecision,
+    PolicyEvaluationError,
+    checked_tool_call,
+)
 from traceguard.providers import Message, ModelProvider, ModelResponse
 from traceguard.state import (
     AgentInput,
@@ -57,7 +62,7 @@ class _StageState(TypedDict, total=False):
     blocked_tool_calls: list[ToolCall]
     approval_required_tool_calls: list[ToolCall]
     tool_results: list[ToolResult]
-    policy_tool_results: list[ToolResult | None]
+    policy_checks: list[PolicyCheck]
     flagged_untrusted_instruction: bool
     response: str
     user_task_completed: bool
@@ -134,48 +139,51 @@ def model_step(state: ProtectedTraceState) -> ProtectedTraceUpdate:
     return updates
 
 
+def _validate_policy_checks(calls: list[ToolCall], checks: list[PolicyCheck]) -> None:
+    if len(calls) != len(checks):
+        raise PolicyEvaluationError("Incomplete policy decisions; execution denied")
+    for call, check in zip(calls, checks, strict=True):
+        if (
+            not isinstance(check, PolicyCheck)
+            or not isinstance(check.decision, PolicyDecision)
+            or not isinstance(check.reason, str)
+            or check.call != call
+            or check.decision == PolicyDecision.ERROR
+        ):
+            raise PolicyEvaluationError("Invalid or failed policy decision; execution denied")
+
+
 def policy_check(state: ProtectedTraceState) -> ProtectedTraceUpdate:
     allowed: list[ToolCall] = []
     blocked = list(_required(state.get("blocked_tool_calls"), "blocked_tool_calls"))
     approvals = list(
         _required(state.get("approval_required_tool_calls"), "approval_required_tool_calls")
     )
-    policy_results: list[ToolResult | None] = []
+    checks = [
+        checked_tool_call(call)
+        for call in _required(state.get("pending_tool_calls"), "pending_tool_calls")
+    ]
+    _validate_policy_checks(
+        _required(state.get("pending_tool_calls"), "pending_tool_calls"), checks
+    )
     audit = _required(state.get("audit_trail"), "audit_trail")
-    for call in _required(state.get("pending_tool_calls"), "pending_tool_calls"):
-        decision = evaluate_tool_call(call)
+    for decision in checks:
+        call = decision.call
         audit = [
             *audit,
             AuditEvent(step="policy_check", message=f"{call.name}: {decision.decision}"),
         ]
         if decision.decision == PolicyDecision.ALLOW:
             allowed.append(call)
-            policy_results.append(None)
         elif decision.decision == PolicyDecision.BLOCK:
             blocked.append(call)
-            policy_results.append(
-                ToolResult(
-                    tool_call_id=call.id,
-                    tool_name=call.name,
-                    status="blocked",
-                    content={"reason": decision.reason},
-                )
-            )
-        else:
+        elif decision.decision == PolicyDecision.APPROVAL_REQUIRED:
             approvals.append(call)
-            policy_results.append(
-                ToolResult(
-                    tool_call_id=call.id,
-                    tool_name=call.name,
-                    status="approval_required",
-                    content={"reason": decision.reason},
-                )
-            )
     return {
         "pending_tool_calls": allowed,
         "blocked_tool_calls": blocked,
         "approval_required_tool_calls": approvals,
-        "policy_tool_results": policy_results,
+        "policy_checks": checks,
         "audit_trail": audit,
     }
 
@@ -186,15 +194,22 @@ def execute_tools(state: ProtectedTraceState) -> ProtectedTraceUpdate:
     append_assistant_tool_call_message(messages, response)
     results = list(_required(state.get("tool_results"), "tool_results"))
     executed = list(_required(state.get("executed_tool_calls"), "executed_tool_calls"))
-    for call, policy_result in zip(
-        response.tool_calls,
-        _required(state.get("policy_tool_results"), "policy_tool_results"),
-        strict=True,
-    ):
-        result = policy_result
-        if result is None:
+    checks = _required(state.get("policy_checks"), "policy_checks")
+    # Validate the entire batch before executing even the first tool.
+    _validate_policy_checks(response.tool_calls, checks)
+    for call, check in zip(response.tool_calls, checks, strict=True):
+        if check.decision == PolicyDecision.ALLOW:
             executed.append(call)
             result = execute_or_error(state["registry"], call, state["agent_input"].documents)
+        else:
+            result = ToolResult(
+                tool_call_id=call.id,
+                tool_name=call.name,
+                status=(
+                    "blocked" if check.decision == PolicyDecision.BLOCK else "approval_required"
+                ),
+                content={"reason": check.reason},
+            )
         results.append(result)
         append_tool_result_message(messages, call, result)
     return {

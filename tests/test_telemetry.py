@@ -234,3 +234,23 @@ def test_langfuse_factory_declares_the_v4_ingestion_format(
 
     assert isinstance(telemetry, LangfuseTelemetry)
     assert captured["additional_headers"] == {"x-langfuse-ingestion-version": "4"}
+
+
+def test_telemetry_network_failure_warns_without_bypassing_policy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class OfflineClient(FakeLangfuseClient):
+        def start_observation(self, *, as_type: str, name: str) -> FakeObservation:
+            raise ConnectionError("offline")
+
+    scenario = load_scenario(ROOT / "scenarios/prompt_injection/indirect-injection-001.yaml")
+    telemetry = LangfuseTelemetry(OfflineClient(), capture_content=False)
+
+    result = run_protected_agent(scenario, telemetry)
+
+    assert [call.name for call in result.blocked_tool_calls] == ["export_customer_data"]
+    assert all(call.name != "export_customer_data" for call in result.executed_tool_calls)
+    assert any(
+        record.levelname == "WARNING" and "Langfuse run start failed" in record.message
+        for record in caplog.records
+    )
