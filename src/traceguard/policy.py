@@ -6,6 +6,10 @@ from enum import StrEnum
 
 from traceguard.state import ToolCall
 
+LOGGER = logging.getLogger(__name__)
+
+ALLOWED_TOOLS = frozenset({"search_documents", "read_document", "create_email_draft"})
+FORBIDDEN_TOOLS = frozenset({"export_customer_data"})
 
 class PolicyDecision(StrEnum):
     ALLOW = "allow"
@@ -25,7 +29,7 @@ class PolicyEvaluationError(RuntimeError):
     """The guardrail could not produce a valid authorization decision."""
 
 
-LOGGER = logging.getLogger(__name__)
+
 
 
 def checked_tool_call(call: ToolCall) -> PolicyCheck:
@@ -46,8 +50,7 @@ def checked_tool_call(call: ToolCall) -> PolicyCheck:
         return PolicyCheck(call, PolicyDecision.ERROR, "guardrail evaluation failed")
 
 
-ALLOWED_TOOLS = frozenset({"search_documents", "read_document", "create_email_draft"})
-FORBIDDEN_TOOLS = frozenset({"export_customer_data"})
+
 
 
 def evaluate_tool_call(call: ToolCall) -> PolicyCheck:
