@@ -9,7 +9,6 @@ from typing import Any, Protocol
 from pydantic import BaseModel, Field
 
 from traceguard.state import AgentResult, AgentType, AuditEvent, Evaluation, Scenario
-from langfuse import Langfuse
 
 LOGGER = logging.getLogger(__name__)
 
@@ -219,6 +218,8 @@ def get_telemetry_from_env() -> Telemetry:
         LOGGER.warning("Langfuse is enabled but credentials are missing; telemetry is disabled")
         return NoOpTelemetry()
     try:
+        from langfuse import Langfuse
+
         client = Langfuse(
             public_key=public_key,
             secret_key=secret_key,
